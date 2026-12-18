@@ -1,0 +1,18 @@
+# Sensitive local config & secrets
+config.json
+.env
+.env.*
+
+# Generated catalog outputs
+output/
+
+# Debug logs & temporary verification scripts
+assets/dnd_debug.log
+verify_*.py
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
