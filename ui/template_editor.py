@@ -23,7 +23,7 @@ from core.template_manager import (
     TemplateManager,
 )
 from ui import theme
-from ui.inspector_panel import SmoothScrollableFrame
+from ui.inspector_panel import SmoothScrollableFrame, bind_entry_focus_border
 
 SUPPORTED_LAYER_EXTS = {".png", ".webp", ".jpg", ".jpeg"}
 
@@ -106,26 +106,27 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         top_bar = ctk.CTkFrame(
             self,
             fg_color=theme.BG_PANEL,
-            border_color=theme.BORDER_DIVIDER,
-            border_width=1,
+            border_width=0,
             corner_radius=0,
-            height=62,
+            height=54,
         )
         top_bar.pack(fill="x")
         top_bar.pack_propagate(False)
 
+        ctk.CTkFrame(self, fg_color=theme.BORDER_DIVIDER, height=1, corner_radius=0).pack(fill="x")
+
         ctk.CTkLabel(
             top_bar,
-            text="Nama Template:",
+            text="Nama Template",
             font=(theme.FONT_FAMILY, 12, "bold"),
-            text_color=theme.TEXT_PRIMARY,
+            text_color=theme.TEXT_SECONDARY,
         ).pack(side="left", padx=(16, 8))
 
         self.name_entry = ctk.CTkEntry(
             top_bar,
             width=230,
-            height=34,
-            corner_radius=10,
+            height=32,
+            corner_radius=8,
             fg_color=theme.BG_INPUT,
             border_color=theme.BORDER_SUBTLE,
             text_color=theme.TEXT_PRIMARY,
@@ -133,19 +134,20 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         )
         self.name_entry.pack(side="left")
         self.name_entry.insert(0, self.working.name)
+        bind_entry_focus_border(self.name_entry)
 
         ctk.CTkLabel(
             top_bar,
-            text="Kanvas (px):",
+            text="Kanvas (px)",
             font=(theme.FONT_FAMILY, 11),
             text_color=theme.TEXT_SECONDARY,
         ).pack(side="left", padx=(16, 6))
 
         self.cw_entry = ctk.CTkEntry(
             top_bar,
-            width=66,
+            width=64,
             height=32,
-            corner_radius=10,
+            corner_radius=8,
             fg_color=theme.BG_INPUT,
             border_color=theme.BORDER_SUBTLE,
             text_color=theme.TEXT_PRIMARY,
@@ -153,15 +155,16 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         )
         self.cw_entry.pack(side="left")
         self.cw_entry.insert(0, str(self.working.canvas_width))
-        self.cw_entry.bind("<FocusOut>", lambda _e: self._update_mini_preview())
+        self.cw_entry.bind("<FocusOut>", lambda _e: self._update_mini_preview(), add="+")
+        bind_entry_focus_border(self.cw_entry)
 
         ctk.CTkLabel(top_bar, text="×", text_color=theme.TEXT_SECONDARY).pack(side="left", padx=4)
 
         self.ch_entry = ctk.CTkEntry(
             top_bar,
-            width=66,
+            width=64,
             height=32,
-            corner_radius=10,
+            corner_radius=8,
             fg_color=theme.BG_INPUT,
             border_color=theme.BORDER_SUBTLE,
             text_color=theme.TEXT_PRIMARY,
@@ -169,13 +172,14 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         )
         self.ch_entry.pack(side="left")
         self.ch_entry.insert(0, str(self.working.canvas_height))
-        self.ch_entry.bind("<FocusOut>", lambda _e: self._update_mini_preview())
+        self.ch_entry.bind("<FocusOut>", lambda _e: self._update_mini_preview(), add="+")
+        bind_entry_focus_border(self.ch_entry)
 
         ctk.CTkButton(
             top_bar,
             text="Simpan Template",
-            width=146,
-            height=36,
+            width=142,
+            height=34,
             corner_radius=theme.CORNER_BTN_PRIMARY,
             fg_color=theme.BTN_SAVE,
             hover_color=theme.BTN_SAVE_HOVER,
@@ -187,12 +191,14 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             top_bar,
             text="Batal",
-            width=84,
-            height=36,
-            corner_radius=theme.CORNER_BTN_TONAL,
+            width=80,
+            height=34,
+            corner_radius=theme.CORNER_BTN,
             fg_color=theme.BTN_NEUTRAL,
             hover_color=theme.BTN_NEUTRAL_HOVER,
-            text_color=theme.TEXT_PRIMARY,
+            border_color=theme.BORDER_SUBTLE,
+            border_width=1,
+            text_color=theme.TEXT_SECONDARY,
             font=(theme.FONT_FAMILY, 12),
             command=self.destroy,
         ).pack(side="right")
@@ -200,15 +206,15 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             top_bar,
             text="+ Tambah Layer",
-            width=140,
-            height=36,
-            corner_radius=theme.CORNER_BTN_TONAL,
+            width=132,
+            height=34,
+            corner_radius=theme.CORNER_BTN,
             fg_color=theme.BTN_TONAL_BG,
             hover_color=theme.BTN_TONAL_HOVER,
             text_color=theme.BTN_TONAL_FG,
             font=(theme.FONT_FAMILY, 12, "bold"),
             command=self._add_layer,
-        ).pack(side="right", padx=(0, 12))
+        ).pack(side="right", padx=(0, 10))
 
         # Body Split: Layer list (left, weight 3) + Interactive 1:1 Preview (right, weight 2)
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -296,8 +302,8 @@ class TemplateEditorDialog(ctk.CTkToplevel):
         # Native tk.Canvas for crisp 1:1 scaling + real-time interactive text slot dragging
         preview_wrap = ctk.CTkFrame(
             right_col,
-            fg_color=theme.BG_INPUT,
-            border_color=theme.BORDER_SUBTLE,
+            fg_color=theme.BG_STAGE,
+            border_color=theme.BORDER_DIVIDER,
             border_width=1,
             corner_radius=theme.CORNER_ITEM,
         )
@@ -305,7 +311,7 @@ class TemplateEditorDialog(ctk.CTkToplevel):
 
         self.preview_canvas = tk.Canvas(
             preview_wrap,
-            bg=theme.BG_INPUT,
+            bg=theme.BG_STAGE,
             highlightthickness=0,
             bd=0,
             cursor="arrow",
@@ -409,11 +415,11 @@ class TemplateEditorDialog(ctk.CTkToplevel):
             card = ctk.CTkFrame(
                 self.layers_scroll,
                 fg_color=theme.BG_CARD,
-                border_color=theme.BORDER_SUBTLE,
+                border_color=theme.BORDER_CARD,
                 border_width=1,
                 corner_radius=theme.CORNER_CARD,
             )
-            card.pack(fill="x", padx=4, pady=(0, 10))
+            card.pack(fill="x", padx=4, pady=(0, 8))
 
             # Row 1: Order, Name, Role, Position, Up/Down/Delete
             row1 = ctk.CTkFrame(card, fg_color="transparent")
@@ -529,11 +535,11 @@ class TemplateEditorDialog(ctk.CTkToplevel):
     ) -> None:
         def on_enter(_event) -> None:
             if card.winfo_exists():
-                card.configure(border_color=theme.BTN_PRIMARY, border_width=2)
+                card.configure(border_color=theme.ACCENT_PRIMARY, border_width=2)
 
         def on_leave(_event) -> None:
             if card.winfo_exists():
-                card.configure(border_color=theme.BORDER_SUBTLE, border_width=1)
+                card.configure(border_color=theme.BORDER_CARD, border_width=1)
 
         def on_drop(event) -> None:
             on_leave(event)

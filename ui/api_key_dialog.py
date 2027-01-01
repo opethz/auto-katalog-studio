@@ -1,4 +1,4 @@
-"""Small modal dialog for configuring the optional Gemini API key."""
+"""Minimalist modal dialog for configuring the optional Gemini API key."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from ui import theme
+from ui.inspector_panel import bind_entry_focus_border
 
 
 class ApiKeyDialog(ctk.CTkToplevel):
@@ -21,7 +22,7 @@ class ApiKeyDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.on_save = on_save
         self.title("Pengaturan Gemini API Key")
-        self.geometry("460x240")
+        self.geometry("460x236")
         self.resizable(False, False)
         self.configure(fg_color=theme.BG_WINDOW)
         self.transient(parent)
@@ -29,24 +30,24 @@ class ApiKeyDialog(ctk.CTkToplevel):
 
         card = ctk.CTkFrame(
             self,
-            fg_color=theme.BG_PANEL,
-            border_color=theme.BORDER_DIVIDER,
+            fg_color=theme.BG_CARD,
+            border_color=theme.BORDER_CARD,
             border_width=1,
             corner_radius=theme.CORNER_CARD,
         )
-        card.pack(fill="both", expand=True, padx=16, pady=16)
+        card.pack(fill="both", expand=True, padx=14, pady=14)
 
         ctk.CTkLabel(
             card,
-            text="Gemini API Key (Opsional)",
-            font=(theme.FONT_FAMILY, 15, "bold"),
+            text="Gemini API Key",
+            font=(theme.FONT_FAMILY, 14, "bold"),
             text_color=theme.TEXT_PRIMARY,
         ).pack(anchor="w", padx=18, pady=(16, 4))
 
         ctk.CTkLabel(
             card,
-            text="Digunakan oleh fitur 'Isi Teks Otomatis (AI)' (gemini-3.5-flash-lite).\nKosongkan jika ingin mode offline / input manual.",
-            font=(theme.FONT_FAMILY, 12),
+            text="Opsional untuk fitur 'Isi Teks AI' (gemini-3.5-flash-lite).\nKosongkan jika hanya menggunakan mode input manual.",
+            font=(theme.FONT_FAMILY, 11),
             text_color=theme.TEXT_SECONDARY,
             justify="left",
         ).pack(anchor="w", padx=18, pady=(0, 12))
@@ -62,13 +63,14 @@ class ApiKeyDialog(ctk.CTkToplevel):
             border_color=theme.BORDER_SUBTLE,
             text_color=theme.TEXT_PRIMARY,
             show="•",
-            height=36,
-            corner_radius=10,
+            height=34,
+            corner_radius=8,
             font=(theme.FONT_FAMILY, 12),
         )
         self.key_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
         if current_key:
             self.key_entry.insert(0, current_key)
+        bind_entry_focus_border(self.key_entry)
 
         ctk.CTkCheckBox(
             entry_row,
@@ -80,8 +82,10 @@ class ApiKeyDialog(ctk.CTkToplevel):
             hover_color=theme.BORDER_FOCUS,
             checkmark_color=theme.ACCENT_PRIMARY_TEXT,
             border_color=theme.BORDER_SUBTLE,
-            font=(theme.FONT_FAMILY, 12),
-            width=80,
+            checkbox_width=16,
+            checkbox_height=16,
+            font=(theme.FONT_FAMILY, 11),
+            width=82,
         ).pack(side="right")
 
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -89,29 +93,31 @@ class ApiKeyDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             btn_row,
-            text="Batal",
-            fg_color=theme.BTN_NEUTRAL,
-            hover_color=theme.BTN_NEUTRAL_HOVER,
-            text_color=theme.TEXT_PRIMARY,
-            corner_radius=theme.CORNER_BTN_TONAL,
-            width=90,
-            height=34,
-            font=(theme.FONT_FAMILY, 12),
-            command=self.destroy,
-        ).pack(side="right", padx=(8, 0))
-
-        ctk.CTkButton(
-            btn_row,
-            text="Simpan Key",
-            fg_color=theme.BTN_PRIMARY,
-            hover_color=theme.BTN_PRIMARY_HOVER,
+            text="Simpan",
+            fg_color=theme.BTN_SAVE,
+            hover_color=theme.BTN_SAVE_HOVER,
             text_color="#FFFFFF",
-            corner_radius=theme.CORNER_BTN_TONAL,
-            width=116,
+            corner_radius=theme.CORNER_BTN,
+            width=108,
             height=34,
             font=(theme.FONT_FAMILY, 12, "bold"),
             command=self._handle_save,
         ).pack(side="right")
+
+        ctk.CTkButton(
+            btn_row,
+            text="Batal",
+            fg_color=theme.BTN_NEUTRAL,
+            hover_color=theme.BTN_NEUTRAL_HOVER,
+            border_color=theme.BORDER_SUBTLE,
+            border_width=1,
+            text_color=theme.TEXT_SECONDARY,
+            corner_radius=theme.CORNER_BTN,
+            width=84,
+            height=34,
+            font=(theme.FONT_FAMILY, 12),
+            command=self.destroy,
+        ).pack(side="right", padx=(0, 8))
 
         self.key_entry.focus_set()
         self.bind("<Return>", lambda _e: self._handle_save())

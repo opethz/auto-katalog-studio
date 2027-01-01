@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import io
 import math
 import os
@@ -13,8 +12,108 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from core.color_extractor import get_auto_contrast_text_color, hex_to_rgb
+from core.color_extractor import (
+    compute_luminance,
+    compute_region_luminance,
+    hex_to_rgb,
+    resolve_text_contrast_color,
+)
+from core.platform_utils import copy_image_to_clipboard, get_system_font_candidates
 from core.template_manager import LayerConfig, TemplateConfig, TemplateManager
+
+GRADIENT_DIRECTIONS = (
+    "horizontal",
+    "vertical",
+    "diag_tl_br",
+    "diag_bl_tr",
+    "radial",
+)
+
+
+def _build_gradient_lut(colors: Sequence[str], lut_size: int = 2048) -> np.ndarray:
+    """Build a high-precision (lut_size, 3) uint8 linear gradient LUT for 2 or 3 hex colors."""
+    valid_colors = [hex_to_rgb(c) for c in colors if c]
+    if not valid_colors:
+        valid_colors = [(59, 130, 246), (139, 92, 246)]
+    if len(valid_colors) == 1:
+        c0 = np.array(valid_colors[0], dtype=np.uint8)
+        return np.broadcast_to(c0, (lut_size, 3)).copy()
+
+    t = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
+    if len(valid_colors) == 2:
+        c0 = np.array(valid_colors[0], dtype=np.float32)
+        c1 = np.array(valid_colors[1], dtype=np.float32)
+        rgb = c0[None, :] + (c1 - c0)[None, :] * t[:, None]
+    else:
+        c0 = np.array(valid_colors[0], dtype=np.float32)
+        c1 = np.array(valid_colors[1], dtype=np.float32)
+        c2 = np.array(valid_colors[2], dtype=np.float32)
+        t1 = np.clip(t * 2.0, 0.0, 1.0)[:, None]
+        t2 = np.clip((t - 0.5) * 2.0, 0.0, 1.0)[:, None]
+        seg1 = c0[None, :] + (c1 - c0)[None, :] * t1
+        seg2 = c1[None, :] + (c2 - c1)[None, :] * t2
+        rgb = np.where(t[:, None] <= 0.5, seg1, seg2)
+
+    return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+
+
+def generate_gradient_rgb_array(
+    width: int,
+    height: int,
+    colors: Sequence[str],
+    direction: str = "horizontal",
+) -> np.ndarray:
+    """
+    Generate a (height, width, 3) uint8 gradient array using vectorized NumPy operations.
+    Supported directions: 'horizontal', 'vertical', 'diag_tl_br', 'diag_bl_tr', 'radial'.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    dir_key = direction if direction in GRADIENT_DIRECTIONS else "horizontal"
+    lut_size = 2048
+    lut = _build_gradient_lut(colors, lut_size=lut_size)
+    max_idx = float(lut_size - 1)
+
+    if dir_key == "horizontal":
+        x = np.linspace(0.0, max_idx, w, dtype=np.float32)
+        idx = np.clip(np.rint(x).astype(np.int32), 0, lut_size - 1)
+        row = lut[idx]  # (W, 3)
+        return np.broadcast_to(row[None, :, :], (h, w, 3)).copy()
+
+    if dir_key == "vertical":
+        y = np.linspace(0.0, max_idx, h, dtype=np.float32)
+        idx = np.clip(np.rint(y).astype(np.int32), 0, lut_size - 1)
+        col = lut[idx]  # (H, 3)
+        return np.broadcast_to(col[:, None, :], (h, w, 3)).copy()
+
+    x = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+
+    if dir_key == "diag_tl_br":
+        t = 0.5 * (x + y)
+    elif dir_key == "diag_bl_tr":
+        t = 0.5 * (x + (1.0 - y))
+    else:  # "radial" (center to outer corners)
+        dx = x - 0.5
+        dy = y - 0.5
+        t = np.sqrt(dx * dx + dy * dy) * 1.41421356  # 1 / sqrt(0.5)
+
+    idx = np.clip(np.rint(t * max_idx).astype(np.int32), 0, lut_size - 1)
+    return lut[idx]
+
+
+def generate_gradient_rgba(
+    size: Tuple[int, int],
+    colors: Sequence[str],
+    direction: str = "horizontal",
+) -> Image.Image:
+    """Generate a PIL RGBA image with a 2-color or 3-color gradient."""
+    w, h = max(1, int(size[0])), max(1, int(size[1]))
+    rgb = generate_gradient_rgb_array(w, h, colors, direction=direction)
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    rgba[:, :, :3] = rgb
+    rgba[:, :, 3] = 255
+    return Image.fromarray(rgba, mode="RGBA")
 
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
@@ -43,17 +142,10 @@ def _find_font_candidates(bold: bool = False) -> List[str]:
                 elif not bold and "regular" in lname and str(ttf) not in candidates:
                     candidates.append(str(ttf))
 
-    # 2. Fallback to Windows sans-serif fonts
-    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    win_names = (
-        ["segoeuib.ttf", "arialbd.ttf", "calibrib.ttf", "verdanab.ttf"]
-        if bold
-        else ["segoeui.ttf", "arial.ttf", "calibri.ttf", "verdana.ttf"]
-    )
-    for name in win_names:
-        p = win_fonts / name
-        if p.exists():
-            candidates.append(str(p))
+    # 2. Fallback to OS system sans-serif fonts (Segoe UI/Arial on Windows, SF Pro/Helvetica Neue on macOS)
+    for sys_font in get_system_font_candidates(bold=bold):
+        if sys_font not in candidates:
+            candidates.append(sys_font)
 
     return candidates
 
@@ -115,61 +207,7 @@ def build_unique_output_path(
         counter += 1
 
 
-def copy_image_to_clipboard(image: Image.Image) -> None:
-    """Copy a PIL Image to the Windows clipboard as CF_DIB using ctypes."""
-    if os.name != "nt":
-        raise RuntimeError("Clipboard gambar hanya didukung di Windows.")
-
-    buf = io.BytesIO()
-    image.convert("RGB").save(buf, format="BMP")
-    dib_data = buf.getvalue()[14:]  # Strip 14-byte BITMAPFILEHEADER
-
-    CF_DIB = 8
-    GMEM_MOVEABLE = 0x0002
-
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-
-    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-    kernel32.GlobalAlloc.restype = ctypes.c_void_p
-    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    kernel32.GlobalUnlock.restype = ctypes.c_bool
-    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
-    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
-    user32.OpenClipboard.restype = ctypes.c_bool
-    user32.EmptyClipboard.restype = ctypes.c_bool
-    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-    user32.SetClipboardData.restype = ctypes.c_void_p
-    user32.CloseClipboard.restype = ctypes.c_bool
-
-    h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib_data))
-    if not h_mem:
-        raise MemoryError("Gagal mengalokasikan memori clipboard.")
-
-    p_mem = kernel32.GlobalLock(h_mem)
-    if not p_mem:
-        kernel32.GlobalFree(h_mem)
-        raise MemoryError("Gagal mengunci memori clipboard.")
-
-    try:
-        ctypes.memmove(p_mem, dib_data, len(dib_data))
-    finally:
-        kernel32.GlobalUnlock(h_mem)
-
-    if not user32.OpenClipboard(None):
-        kernel32.GlobalFree(h_mem)
-        raise RuntimeError("Gagal membuka clipboard Windows.")
-
-    try:
-        user32.EmptyClipboard()
-        res = user32.SetClipboardData(CF_DIB, h_mem)
-        if not res:
-            kernel32.GlobalFree(h_mem)
-            raise RuntimeError("Gagal menyalin gambar ke clipboard.")
-    finally:
-        user32.CloseClipboard()
+# copy_image_to_clipboard is re-exported from core.platform_utils for compatibility.
 
 
 class ImageComposer:
@@ -219,11 +257,110 @@ class ImageComposer:
         y2 = max(b[3] for b in boxes)
         return (x1, y1, max(x1 + 10, x2), max(y1 + 10, y2))
 
+    def _build_product_clip_mask(
+        self,
+        template: TemplateConfig,
+        canvas_size: Tuple[int, int],
+        mask_box: Tuple[int, int, int, int],
+    ) -> np.ndarray:
+        """
+        Build a normalized (H, W) float32 clip mask in [0.0, 1.0] from visible Product Mask layers.
+        Normalizes by each mask's peak alpha so translucent indicator masks (e.g. alpha=180) keep
+        full 1.0 interior opacity while preserving smooth anti-aliased edges and 0.0 exterior.
+        """
+        cw, ch = canvas_size
+        union_mask = np.zeros((ch, cw), dtype=np.float32)
+        found_valid_mask = False
+
+        for layer in template.layers:
+            if layer.role == "Product Mask" and layer.visible:
+                mask_img = self._load_layer_rgba(template, layer, canvas_size)
+                if mask_img is not None:
+                    alpha = np.asarray(mask_img.getchannel("A"), dtype=np.float32)
+                    peak = float(alpha.max())
+                    if peak > 10.0:
+                        norm = np.clip(alpha / peak, 0.0, 1.0)
+                        np.maximum(union_mask, norm, out=union_mask)
+                        found_valid_mask = True
+
+        if not found_valid_mask:
+            mx1, my1, mx2, my2 = mask_box
+            x1 = max(0, min(cw, int(mx1)))
+            y1 = max(0, min(ch, int(my1)))
+            x2 = max(x1, min(cw, int(mx2)))
+            y2 = max(y1, min(ch, int(my2)))
+            union_mask[y1:y2, x1:x2] = 1.0
+
+        return union_mask
+
     @staticmethod
-    def _recolor_layer(img: Image.Image, hex_color: str) -> Image.Image:
-        """Apply exact target RGB to non-transparent pixels while preserving original alpha."""
+    def _get_product_offset(
+        product_offsets: Optional[Dict[int, Tuple[float, float]] | Sequence[Tuple[float, float]]],
+        idx: int,
+    ) -> Tuple[float, float]:
+        if not product_offsets:
+            return (0.0, 0.0)
+        if isinstance(product_offsets, dict):
+            val = product_offsets.get(idx)
+            if val is None:
+                return (0.0, 0.0)
+            return (float(val[0]), float(val[1]))
+        if 0 <= idx < len(product_offsets):
+            val = product_offsets[idx]
+            if val is not None:
+                return (float(val[0]), float(val[1]))
+        return (0.0, 0.0)
+
+    @staticmethod
+    def _clamp_center_to_mask(
+        raw_cx: float,
+        raw_cy: float,
+        prod_size: Tuple[int, int],
+        mask_box: Tuple[int, int, int, int],
+    ) -> Tuple[float, float]:
+        """Clamp product center so the product bounding box stays inside Product Mask bounds."""
+        mx1, my1, mx2, my2 = mask_box
+        pw, ph = max(1, int(prod_size[0])), max(1, int(prod_size[1]))
+        half_w = pw / 2.0
+        half_h = ph / 2.0
+        mw = mx2 - mx1
+        mh = my2 - my1
+
+        if pw <= mw:
+            cx = max(mx1 + half_w, min(mx2 - half_w, raw_cx))
+        else:
+            cx = max(mx2 - half_w, min(mx1 + half_w, raw_cx))
+
+        if ph <= mh:
+            cy = max(my1 + half_h, min(my2 - half_h, raw_cy))
+        else:
+            cy = max(my2 - half_h, min(my1 + half_h, raw_cy))
+
+        return (cx, cy)
+
+    @staticmethod
+    def _recolor_layer(
+        img: Image.Image,
+        hex_color: str,
+        recolor_mode: str = "solid",
+        gradient_colors: Optional[Sequence[str]] = None,
+        gradient_direction: str = "horizontal",
+    ) -> Image.Image:
+        """Apply solid RGB or 2/3-stop gradient to non-transparent pixels while preserving original alpha."""
+        rgba = img.convert("RGBA")
+        arr = np.asarray(rgba, dtype=np.uint8).copy()
+        if (
+            (recolor_mode or "").strip().lower() == "gradient"
+            and gradient_colors
+            and len(gradient_colors) >= 2
+        ):
+            h, w = arr.shape[:2]
+            arr[:, :, :3] = generate_gradient_rgb_array(
+                w, h, gradient_colors, direction=gradient_direction
+            )
+            return Image.fromarray(arr, mode="RGBA")
+
         r, g, b = hex_to_rgb(hex_color)
-        arr = np.asarray(img.convert("RGBA"), dtype=np.uint8).copy()
         arr[:, :, 0] = r
         arr[:, :, 1] = g
         arr[:, :, 2] = b
@@ -340,6 +477,10 @@ class ImageComposer:
         scale_percent: float,
         drop_shadow: bool,
         grid_rows: Optional[int] = None,
+        product_offsets: Optional[Dict[int, Tuple[float, float]] | Sequence[Tuple[float, float]]] = None,
+        clip_mask_norm: Optional[np.ndarray] = None,
+        out_product_boxes: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+        out_base_centers: Optional[Dict[int, Tuple[float, float]]] = None,
     ) -> Image.Image:
         prod_layer = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
         if not products:
@@ -352,6 +493,33 @@ class ImageComposer:
         mcy = my1 + mh / 2.0
         scale = max(0.80, min(1.20, float(scale_percent) / 100.0))
         n = len(products)
+
+        def place_single_product(
+            orig_idx: int,
+            src_img: Image.Image,
+            target_size: Tuple[int, int],
+            base_center: Tuple[float, float],
+        ) -> None:
+            nw, nh = target_size
+            base_cx, base_cy = base_center
+            if out_base_centers is not None:
+                out_base_centers[orig_idx] = (base_cx, base_cy)
+
+            dx, dy = self._get_product_offset(product_offsets, orig_idx)
+            if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                final_cx, final_cy = self._clamp_center_to_mask(
+                    base_cx + dx, base_cy + dy, (nw, nh), mask_box
+                )
+            else:
+                final_cx, final_cy = base_cx, base_cy
+
+            px = int(round(final_cx - nw / 2.0))
+            py = int(round(final_cy - nh / 2.0))
+            if out_product_boxes is not None:
+                out_product_boxes[orig_idx] = (px, py, px + nw, py + nh)
+
+            resized = src_img.resize((nw, nh), Image.Resampling.LANCZOS)
+            self._paste_with_optional_shadow(prod_layer, resized, (final_cx, final_cy), drop_shadow)
 
         if layout_mode == "Grid" and n > 1:
             gap = max(8.0, min(mw, mh) * 0.03)
@@ -370,7 +538,8 @@ class ImageComposer:
                 row_width = items_in_row * cell_w + max(0, items_in_row - 1) * gap
                 row_start_x = mx1 + (mw - row_width) / 2.0
                 for col in range(items_in_row):
-                    p = products[item_idx]
+                    cur_idx = item_idx
+                    p = products[cur_idx]
                     item_idx += 1
                     cx = row_start_x + col * (cell_w + gap) + cell_w / 2.0
                     cy = my1 + row * (cell_h + gap) + cell_h / 2.0
@@ -379,46 +548,50 @@ class ImageComposer:
                     fit_w = cell_w * min(0.98, 0.84 * scale)
                     fit_h = cell_h * min(0.98, 0.84 * scale)
                     nw, nh = self._fit_proportional(p.size, (fit_w, fit_h))
-                    resized = p.resize((nw, nh), Image.Resampling.LANCZOS)
-                    self._paste_with_optional_shadow(prod_layer, resized, (cx, cy), drop_shadow)
-            return prod_layer
-
-        # Mode: Grup/Satuan
-        if n == 1:
+                    place_single_product(cur_idx, p, (nw, nh), (cx, cy))
+        elif n == 1:
+            # Mode: Grup/Satuan (1 product)
             nw, nh = self._fit_proportional(products[0].size, (mw * scale, mh * scale))
-            resized = products[0].resize((nw, nh), Image.Resampling.LANCZOS)
-            self._paste_with_optional_shadow(prod_layer, resized, (mcx, mcy), drop_shadow)
-            return prod_layer
+            place_single_product(0, products[0], (nw, nh), (mcx, mcy))
+        else:
+            # Multi-product Grup: fan out horizontally, center drawn last (front) & slightly lower
+            mid = (n - 1) / 2.0
+            item_box_w = mw * min(0.66, 1.18 / (1.0 + 0.42 * (n - 1)))
+            item_box_h = mh * 0.86
 
-        # Multi-product Grup: fan out horizontally, center drawn last (front) & slightly lower
-        mid = (n - 1) / 2.0
-        item_box_w = mw * min(0.66, 1.18 / (1.0 + 0.42 * (n - 1)))
-        item_box_h = mh * 0.86
+            placements = []
+            for idx, p in enumerate(products):
+                t = (idx - mid) / max(1.0, mid)  # -1.0 .. +1.0
+                # For N=2, nudge idx 1 closer to center-front and idx 0 slightly behind
+                if n == 2:
+                    depth = 0.75 if idx == 0 else 0.0
+                else:
+                    depth = abs(t)
 
-        placements = []
-        for idx, p in enumerate(products):
-            t = (idx - mid) / max(1.0, mid)  # -1.0 .. +1.0
-            # For N=2, nudge idx 1 closer to center-front and idx 0 slightly behind
-            if n == 2:
-                depth = 0.75 if idx == 0 else 0.0
-            else:
-                depth = abs(t)
+                depth_scale = 1.0 - 0.10 * depth
+                nw, nh = self._fit_proportional(
+                    p.size,
+                    (item_box_w * depth_scale * scale, item_box_h * depth_scale * scale),
+                )
+                half_span = max(0.0, mw * 0.5 - item_box_w * 0.42)
+                cx = mcx + t * half_span
+                cy = mcy - mh * 0.045 * depth + mh * 0.035 * (1.0 - depth)
+                placements.append((depth, idx, p, (nw, nh), (cx, cy)))
 
-            depth_scale = 1.0 - 0.10 * depth
-            nw, nh = self._fit_proportional(
-                p.size,
-                (item_box_w * depth_scale * scale, item_box_h * depth_scale * scale),
-            )
-            half_span = max(0.0, mw * 0.5 - item_box_w * 0.42)
-            cx = mcx + t * half_span
-            cy = mcy - mh * 0.045 * depth + mh * 0.035 * (1.0 - depth)
-            placements.append((depth, idx, p, (nw, nh), (cx, cy)))
+            # Draw outermost first, center (depth == 0) last so it sits in front
+            placements.sort(key=lambda item: (-item[0], item[1]))
+            for _, orig_idx, p, (nw, nh), (cx, cy) in placements:
+                place_single_product(orig_idx, p, (nw, nh), (cx, cy))
 
-        # Draw outermost first, center (depth == 0) last so it sits in front
-        placements.sort(key=lambda item: (-item[0], item[1]))
-        for _, _, p, (nw, nh), (cx, cy) in placements:
-            resized = p.resize((nw, nh), Image.Resampling.LANCZOS)
-            self._paste_with_optional_shadow(prod_layer, resized, (cx, cy), drop_shadow)
+        # Clip composite products + drop shadow strictly to the Product Mask alpha shape
+        if clip_mask_norm is not None:
+            arr = np.asarray(prod_layer, dtype=np.uint8).copy()
+            arr[:, :, 3] = np.clip(
+                np.rint(arr[:, :, 3].astype(np.float32) * clip_mask_norm),
+                0,
+                255,
+            ).astype(np.uint8)
+            prod_layer = Image.fromarray(arr, mode="RGBA")
 
         return prod_layer
 
@@ -432,6 +605,7 @@ class ImageComposer:
         watermark_opacity: float = 1.0,
         watermark_scale: float = 1.0,
         out_watermark_box: Optional[List[int]] = None,
+        out_watermark_anchor: Optional[List[int]] = None,
     ) -> None:
         if not watermark_path:
             return
@@ -477,8 +651,20 @@ class ImageComposer:
 
         px = int(round(cx - ww / 2.0))
         py = int(round(cy - wh / 2.0))
+        if out_watermark_anchor is not None:
+            out_watermark_anchor[:] = [int(cx), int(cy)]
         if out_watermark_box is not None:
-            out_watermark_box[:] = [px, py, px + ww, py + wh]
+            wm_alpha = np.asarray(wm.getchannel("A"), dtype=np.uint8)
+            ys, xs = np.where(wm_alpha > 8)
+            if len(xs) > 0 and len(ys) > 0:
+                out_watermark_box[:] = [
+                    px + int(xs.min()),
+                    py + int(ys.min()),
+                    px + int(xs.max()) + 1,
+                    py + int(ys.max()) + 1,
+                ]
+            else:
+                out_watermark_box[:] = [px, py, px + ww, py + wh]
 
         if px >= 0 and py >= 0 and px + ww <= cw and py + wh <= ch:
             canvas.alpha_composite(wm, (px, py))
@@ -520,6 +706,11 @@ class ImageComposer:
         layer: LayerConfig,
         text_value: str,
         active_recolor_hex: str,
+        recolor_mode: str = "solid",
+        gradient_colors: Optional[Sequence[str]] = None,
+        gradient_direction: str = "horizontal",
+        text_color_mode: str = "Auto",
+        override_xy: Optional[Tuple[int, int]] = None,
         out_slot_boxes: Optional[Dict[str, Tuple[int, int, int, int]]] = None,
     ) -> None:
         text = (text_value or "").strip()
@@ -531,6 +722,8 @@ class ImageComposer:
         max_w = max(60, int(layer.max_width))
         max_h = max(30, int(layer.max_height))
         font_size = max(8, int(layer.font_size))
+        anchor_x = int(override_xy[0]) if override_xy is not None else int(layer.x)
+        anchor_y = int(override_xy[1]) if override_xy is not None else int(layer.y)
 
         dummy_draw = ImageDraw.Draw(canvas)
 
@@ -552,23 +745,44 @@ class ImageComposer:
             pill_w = tw + pad_x * 2
             pill_h = th + pad_y * 2
 
-            fill_hex = active_recolor_hex if layer.capsule_use_recolor else (layer.text_color or "#141414")
-            fill_rgb = hex_to_rgb(fill_hex)
-            txt_hex = (
-                get_auto_contrast_text_color(fill_hex)
-                if layer.auto_contrast
-                else (layer.text_color or "#FFFFFF")
+            use_grad = (
+                layer.capsule_use_recolor
+                and (recolor_mode or "").strip().lower() == "gradient"
+                and gradient_colors
+                and len(gradient_colors) >= 2
             )
-            txt_rgb = hex_to_rgb(txt_hex)
-
             pill_img = Image.new("RGBA", (pill_w + 4, pill_h + 4), (0, 0, 0, 0))
             pdraw = ImageDraw.Draw(pill_img)
             radius = pill_h // 2
-            pdraw.rounded_rectangle(
-                (2, 2, pill_w + 2, pill_h + 2),
-                radius=radius,
-                fill=(*fill_rgb, 255),
-            )
+
+            if use_grad:
+                mask = Image.new("L", (pill_w + 4, pill_h + 4), 0)
+                mdraw = ImageDraw.Draw(mask)
+                mdraw.rounded_rectangle((2, 2, pill_w + 2, pill_h + 2), radius=radius, fill=255)
+                grad_rgb = generate_gradient_rgb_array(
+                    pill_w + 4, pill_h + 4, gradient_colors, direction=gradient_direction
+                )
+                pill_arr = np.empty((pill_h + 4, pill_w + 4, 4), dtype=np.uint8)
+                pill_arr[:, :, :3] = grad_rgb
+                pill_arr[:, :, 3] = np.asarray(mask, dtype=np.uint8)
+                pill_img = Image.fromarray(pill_arr, mode="RGBA")
+                pdraw = ImageDraw.Draw(pill_img)
+                pill_lum = compute_region_luminance(
+                    pill_img, (2, 2, pill_w + 2, pill_h + 2), fallback_hex=active_recolor_hex
+                )
+            else:
+                fill_hex = active_recolor_hex if layer.capsule_use_recolor else (layer.text_color or "#141414")
+                fill_rgb = hex_to_rgb(fill_hex)
+                pdraw.rounded_rectangle(
+                    (2, 2, pill_w + 2, pill_h + 2),
+                    radius=radius,
+                    fill=(*fill_rgb, 255),
+                )
+                pill_lum = compute_luminance(fill_rgb)
+
+            txt_hex = resolve_text_contrast_color(pill_lum, mode=text_color_mode)
+            txt_rgb = hex_to_rgb(txt_hex)
+
             tx = 2 + (pill_w - tw) / 2.0 - bbox[0]
             ty = 2 + (pill_h - th) / 2.0 - bbox[1]
             pdraw.text((tx, ty), text, font=font, fill=(*txt_rgb, 255))
@@ -576,9 +790,9 @@ class ImageComposer:
             if angle != 0:
                 pill_img = pill_img.rotate(angle, expand=True)
 
-            # Center-locked anchor at (layer.x, layer.y)
-            px = int(round(layer.x - pill_img.width / 2.0))
-            py = int(round(layer.y - pill_img.height / 2.0))
+            # Center-locked anchor at (anchor_x, anchor_y)
+            px = int(round(anchor_x - pill_img.width / 2.0))
+            py = int(round(anchor_y - pill_img.height / 2.0))
 
             if out_slot_boxes is not None:
                 out_slot_boxes[layer.id] = (px, py, px + pill_img.width, py + pill_img.height)
@@ -587,14 +801,6 @@ class ImageComposer:
             temp.paste(pill_img, (px, py))
             canvas.alpha_composite(temp)
             return
-
-        # Text color for Horizontal or Vertikal
-        txt_hex = (
-            get_auto_contrast_text_color(active_recolor_hex)
-            if layer.auto_contrast
-            else (layer.text_color or "#141414")
-        )
-        txt_rgb = hex_to_rgb(txt_hex)
 
         # Fit font + wrapped lines within max_w & max_h
         font = load_font(font_size, bold=layer.bold)
@@ -617,10 +823,24 @@ class ImageComposer:
             lines = self._wrap_text(dummy_draw, text, font, max_w)
             total_w, total_h, bboxes = measure_block(lines, font, line_spacing)
 
-        # Render text onto tight transparent buffer
+        # Compute final rotated bounding box on canvas to sample exact underlying background luminance
         pad = 8
         buf_w = max(total_w + pad * 2, 20)
         buf_h = max(total_h + pad * 2, 20)
+        final_w, final_h = (buf_h, buf_w) if angle in (90, 270) else (buf_w, buf_h)
+        px = int(round(anchor_x - final_w / 2.0))
+        py = int(round(anchor_y - final_h / 2.0))
+
+        # Auto-contrast or forced color based on actual canvas pixels behind this text slot
+        bg_lum = compute_region_luminance(
+            canvas,
+            (px, py, px + final_w, py + final_h),
+            fallback_hex=active_recolor_hex,
+        )
+        txt_hex = resolve_text_contrast_color(bg_lum, mode=text_color_mode)
+        txt_rgb = hex_to_rgb(txt_hex)
+
+        # Render text onto tight transparent buffer
         txt_buf = Image.new("RGBA", (buf_w, buf_h), (0, 0, 0, 0))
         tdraw = ImageDraw.Draw(txt_buf)
 
@@ -640,9 +860,9 @@ class ImageComposer:
         if angle != 0:
             txt_buf = txt_buf.rotate(angle, expand=True)
 
-        # Center-locked anchor at (layer.x, layer.y) so short/long text stays centered on point
-        px = int(round(layer.x - txt_buf.width / 2.0))
-        py = int(round(layer.y - txt_buf.height / 2.0))
+        # Center-locked anchor at (anchor_x, anchor_y) so short/long text stays centered on point
+        px = int(round(anchor_x - txt_buf.width / 2.0))
+        py = int(round(anchor_y - txt_buf.height / 2.0))
 
         if out_slot_boxes is not None:
             out_slot_boxes[layer.id] = (px, py, px + txt_buf.width, py + txt_buf.height)
@@ -660,7 +880,12 @@ class ImageComposer:
         drop_shadow: bool = True,
         grid_rows: Optional[int] = None,
         recolor_hex: str = "#3B82F6",
+        recolor_mode: str = "solid",
+        gradient_colors: Optional[Sequence[str]] = None,
+        gradient_direction: str = "horizontal",
+        text_color_mode: str = "Auto",
         text_values: Optional[Dict[str, str]] = None,
+        text_slot_positions: Optional[Dict[str, Tuple[int, int]]] = None,
         watermark_enabled: bool = False,
         watermark_path: str = "",
         watermark_x: Optional[int] = None,
@@ -669,16 +894,24 @@ class ImageComposer:
         watermark_scale: Optional[float] = None,
         out_slot_boxes: Optional[Dict[str, Tuple[int, int, int, int]]] = None,
         out_watermark_box: Optional[List[int]] = None,
+        product_offsets: Optional[Dict[int, Tuple[float, float]] | Sequence[Tuple[float, float]]] = None,
+        out_product_boxes: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+        out_product_base_centers: Optional[Dict[int, Tuple[float, float]]] = None,
+        out_mask_box: Optional[List[int]] = None,
+        out_watermark_anchor: Optional[List[int]] = None,
     ) -> Image.Image:
         """Compose the final catalog image (RGBA) according to Dynamic Layer rules."""
         cw = max(100, int(template.canvas_width or 1080))
         ch = max(100, int(template.canvas_height or 1080))
         canvas_size = (cw, ch)
         text_values = text_values or {}
+        text_slot_positions = text_slot_positions or {}
 
         # Base canvas (white underneath so transparent templates don't look black on JPG)
         canvas = Image.new("RGBA", canvas_size, (255, 255, 255, 255))
         mask_box = self._compute_product_mask_box(template, canvas_size)
+        if out_mask_box is not None:
+            out_mask_box[:] = [mask_box[0], mask_box[1], mask_box[2], mask_box[3]]
 
         has_template_watermark = any(l.role == "Watermark" and l.visible for l in template.layers)
 
@@ -697,6 +930,11 @@ class ImageComposer:
                     layer,
                     val,
                     recolor_hex,
+                    recolor_mode=recolor_mode,
+                    gradient_colors=gradient_colors,
+                    gradient_direction=gradient_direction,
+                    text_color_mode=text_color_mode,
+                    override_xy=text_slot_positions.get(layer.id),
                     out_slot_boxes=out_slot_boxes,
                 )
                 return
@@ -720,6 +958,7 @@ class ImageComposer:
                     watermark_opacity=eff_op,
                     watermark_scale=eff_sc,
                     out_watermark_box=out_watermark_box,
+                    out_watermark_anchor=out_watermark_anchor,
                 )
                 return
 
@@ -727,7 +966,13 @@ class ImageComposer:
             if img is None:
                 return
             if layer.role == "Auto-Recolor":
-                img = self._recolor_layer(img, recolor_hex)
+                img = self._recolor_layer(
+                    img,
+                    recolor_hex,
+                    recolor_mode=recolor_mode,
+                    gradient_colors=gradient_colors,
+                    gradient_direction=gradient_direction,
+                )
             canvas.alpha_composite(img, (0, 0))
 
         # 1. Layers behind products
@@ -736,6 +981,7 @@ class ImageComposer:
 
         # 2. Products
         if products:
+            clip_mask_norm = self._build_product_clip_mask(template, canvas_size, mask_box)
             prod_layer = self._compose_products(
                 canvas_size=canvas_size,
                 mask_box=mask_box,
@@ -744,6 +990,10 @@ class ImageComposer:
                 scale_percent=product_scale,
                 drop_shadow=drop_shadow,
                 grid_rows=grid_rows,
+                product_offsets=product_offsets,
+                clip_mask_norm=clip_mask_norm,
+                out_product_boxes=out_product_boxes,
+                out_base_centers=out_product_base_centers,
             )
             canvas.alpha_composite(prod_layer, (0, 0))
 
@@ -758,6 +1008,7 @@ class ImageComposer:
                 watermark_opacity=watermark_opacity if watermark_opacity is not None else 1.0,
                 watermark_scale=watermark_scale if watermark_scale is not None else 1.0,
                 out_watermark_box=out_watermark_box,
+                out_watermark_anchor=out_watermark_anchor,
             )
 
         # 4. Layers in front of products

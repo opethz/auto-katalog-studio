@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict
 
+from core.platform_utils import default_bg_engine
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "watermark_path": "",
     "watermark_enabled": False,
@@ -15,9 +17,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "watermark_opacity": 1.0,
     "watermark_scale": 1.0,
     "auto_remove_bg": True,
+    "bg_engine": default_bg_engine(),
     "drop_shadow": True,
     "layout_mode": "Grup/Satuan",
     "product_scale": 100,
+    "text_color_mode": "Auto",
     "last_template": "",
     "gemini_api_key": "",
     "gemini_model": "gemini-3.5-flash-lite",
@@ -40,6 +44,8 @@ class ConfigManager:
                 if isinstance(raw, dict):
                     merged = dict(DEFAULT_CONFIG)
                     merged.update(raw)
+                    if not merged.get("bg_engine"):
+                        merged["bg_engine"] = default_bg_engine()
                     self.data = merged
             except Exception:
                 self.data = dict(DEFAULT_CONFIG)

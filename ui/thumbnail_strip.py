@@ -1,4 +1,4 @@
-"""Bottom Thumbnail Strip with Drag & Drop, reordering, paste, file picker, and reset."""
+"""Compact Bottom Thumbnail Strip with Drag & Drop, reordering, paste, file picker, and reset."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import customtkinter as ctk
 from PIL import Image
 from tkinterdnd2 import DND_FILES, DND_TEXT
 
+from core.platform_utils import shortcut_modifier_label
 from ui import theme
 
 _IMAGE_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|avif|bmp|gif)(?:\?|$|#)", re.IGNORECASE)
@@ -108,13 +109,12 @@ def parse_dnd_payload(
         cleaned = match.rstrip(".,;)")
         add_url_candidate(cleaned, prefer_front=False)
 
-    # Sort url_items so image-looking / extracted imgurl URLs appear ahead of generic links
     def url_score(item: Tuple[str, str]) -> int:
         u, ref = item
         s = 0
         if _IMAGE_EXT_RE.search(u):
             s += 4
-        if ref:  # came from Google imgurl=
+        if ref:
             s += 5
         if "google.com/url" in u.lower() or "google.com/imgres" in u.lower():
             s -= 3
@@ -134,7 +134,7 @@ class ProductItem:
 
 
 class ThumbnailStrip(ctk.CTkFrame):
-    """Bottom strip displaying uploaded/pasted product photos and Dropzone."""
+    """Sleek bottom strip displaying uploaded/pasted product photos and Dropzone."""
 
     def __init__(
         self,
@@ -153,7 +153,7 @@ class ThumbnailStrip(ctk.CTkFrame):
             border_color=theme.BORDER_DIVIDER,
             border_width=1,
             corner_radius=theme.CORNER_CARD,
-            height=158,
+            height=144,
         )
         self.pack_propagate(False)
 
@@ -165,13 +165,13 @@ class ThumbnailStrip(ctk.CTkFrame):
         self.on_move_item = on_move_item
         self.on_delete_item = on_delete_item
 
-        # Top toolbar inside the strip
-        toolbar = ctk.CTkFrame(self, fg_color="transparent", height=34)
-        toolbar.pack(fill="x", padx=12, pady=(8, 4))
+        # Top toolbar inside the strip (uniform 8px/12px spacing)
+        toolbar = ctk.CTkFrame(self, fg_color="transparent", height=30)
+        toolbar.pack(fill="x", padx=12, pady=(8, 6))
 
         self.title_label = ctk.CTkLabel(
             toolbar,
-            text="Foto Produk  •  Drag & Drop ke sini",
+            text="Foto Produk",
             font=(theme.FONT_FAMILY, 12, "bold"),
             text_color=theme.TEXT_PRIMARY,
         )
@@ -180,48 +180,52 @@ class ThumbnailStrip(ctk.CTkFrame):
         self.count_badge = ctk.CTkLabel(
             toolbar,
             text="0 foto",
-            font=(theme.FONT_FAMILY, 11, "bold"),
+            font=(theme.FONT_FAMILY, 10, "bold"),
             text_color=theme.TEXT_SECONDARY,
             fg_color=theme.BG_CARD,
-            corner_radius=12,
-            padx=10,
+            corner_radius=10,
+            padx=9,
             pady=2,
         )
         self.count_badge.pack(side="left", padx=(8, 0))
 
-        # Right action buttons (Material 3 Pill / Tonal)
+        # Consistent right action buttons (+ Pilih File, Paste, Reset)
         ctk.CTkButton(
             toolbar,
             text="Reset",
-            width=66,
-            height=30,
-            corner_radius=theme.CORNER_BTN_TONAL,
+            width=74,
+            height=28,
+            corner_radius=8,
             fg_color=theme.BTN_NEUTRAL,
             hover_color=theme.BTN_DANGER_HOVER,
-            text_color=theme.TEXT_PRIMARY,
+            border_color=theme.BORDER_SUBTLE,
+            border_width=1,
+            text_color=theme.TEXT_SECONDARY,
             font=(theme.FONT_FAMILY, 11, "bold"),
             command=self.on_reset,
-        ).pack(side="right", padx=(6, 0))
+        ).pack(side="right", padx=(8, 0))
 
         ctk.CTkButton(
             toolbar,
-            text="Paste (Ctrl+V)",
-            width=112,
-            height=30,
-            corner_radius=theme.CORNER_BTN_TONAL,
+            text="Paste",
+            width=78,
+            height=28,
+            corner_radius=8,
             fg_color=theme.BTN_NEUTRAL,
             hover_color=theme.BTN_NEUTRAL_HOVER,
-            text_color=theme.TEXT_PRIMARY,
+            border_color=theme.BORDER_SUBTLE,
+            border_width=1,
+            text_color=theme.TEXT_SECONDARY,
             font=(theme.FONT_FAMILY, 11, "bold"),
             command=self.on_paste,
-        ).pack(side="right", padx=(6, 0))
+        ).pack(side="right", padx=(8, 0))
 
         ctk.CTkButton(
             toolbar,
             text="+ Pilih File",
-            width=100,
-            height=30,
-            corner_radius=theme.CORNER_BTN_TONAL,
+            width=96,
+            height=28,
+            corner_radius=8,
             fg_color=theme.BTN_TONAL_BG,
             hover_color=theme.BTN_TONAL_HOVER,
             text_color=theme.BTN_TONAL_FG,
@@ -237,16 +241,16 @@ class ThumbnailStrip(ctk.CTkFrame):
             border_color=theme.BORDER_SUBTLE,
             border_width=1,
             corner_radius=theme.CORNER_ITEM,
-            height=98,
+            height=86,
             scrollbar_button_color=theme.SCROLLBAR_BTN,
             scrollbar_button_hover_color=theme.SCROLLBAR_BTN_HOVER,
         )
-        self.scroll_frame.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.scroll_frame.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
         self.empty_hint = ctk.CTkLabel(
             self.scroll_frame,
-            text="Belum ada foto produk — Drag & Drop file PNG/JPG/WEBP ke sini, klik '+ Pilih File', atau tekan Ctrl+V",
-            font=(theme.FONT_FAMILY, 12),
+            text=f"Seret foto produk ke sini atau tekan {shortcut_modifier_label()}+V",
+            font=(theme.FONT_FAMILY, 11),
             text_color=theme.TEXT_MUTED,
         )
 
@@ -275,12 +279,12 @@ class ThumbnailStrip(ctk.CTkFrame):
     @staticmethod
     def make_thumb_ctk(pil_img: Image.Image) -> ctk.CTkImage:
         thumb = pil_img.convert("RGBA").copy()
-        thumb.thumbnail((64, 64), Image.Resampling.LANCZOS)
-        canvas = Image.new("RGBA", (64, 64), (32, 33, 36, 255))
-        px = (64 - thumb.width) // 2
-        py = (64 - thumb.height) // 2
+        thumb.thumbnail((56, 56), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (56, 56), (22, 23, 25, 255))
+        px = (56 - thumb.width) // 2
+        py = (56 - thumb.height) // 2
         canvas.alpha_composite(thumb, (px, py))
-        return ctk.CTkImage(light_image=canvas, dark_image=canvas, size=(56, 56))
+        return ctk.CTkImage(light_image=canvas, dark_image=canvas, size=(48, 48))
 
     def set_items(self, items: List[ProductItem]) -> None:
         for child in self.scroll_frame.winfo_children():
@@ -291,7 +295,7 @@ class ThumbnailStrip(ctk.CTkFrame):
         self.count_badge.configure(text=f"{n} foto")
 
         if n == 0:
-            self.empty_hint.pack(padx=24, pady=28)
+            self.empty_hint.pack(padx=20, pady=24)
             return
 
         self.empty_hint.pack_forget()
@@ -299,75 +303,75 @@ class ThumbnailStrip(ctk.CTkFrame):
             card = ctk.CTkFrame(
                 self.scroll_frame,
                 fg_color=theme.BG_CARD,
-                border_color=theme.ACCENT_PRIMARY,
+                border_color=theme.BORDER_CARD,
                 border_width=1,
                 corner_radius=theme.CORNER_ITEM,
-                width=124,
-                height=94,
+                width=116,
+                height=82,
             )
-            card.pack(side="left", padx=(4, 6), pady=4)
+            card.pack(side="left", padx=(0 if idx == 0 else 8, 0), pady=2)
             card.pack_propagate(False)
 
             top_row = ctk.CTkFrame(card, fg_color="transparent")
-            top_row.pack(fill="x", padx=4, pady=(4, 0))
+            top_row.pack(fill="x", padx=5, pady=(3, 0))
 
             ctk.CTkLabel(
                 top_row,
                 text=f"#{idx + 1}",
-                font=(theme.FONT_FAMILY, 10, "bold"),
+                font=(theme.FONT_FAMILY, 9, "bold"),
                 text_color=theme.TEXT_SECONDARY,
             ).pack(side="left", padx=(2, 0))
 
             ctk.CTkButton(
                 top_row,
                 text="✕",
-                width=20,
-                height=18,
+                width=18,
+                height=16,
                 corner_radius=4,
                 fg_color="transparent",
                 hover_color=theme.BTN_DANGER_HOVER,
                 text_color=theme.TEXT_SECONDARY,
-                font=(theme.FONT_FAMILY, 10, "bold"),
+                font=(theme.FONT_FAMILY, 9, "bold"),
                 command=lambda i=idx: self.on_delete_item(i),
             ).pack(side="right")
 
             ctk.CTkButton(
                 top_row,
                 text="▶",
-                width=20,
-                height=18,
+                width=18,
+                height=16,
                 corner_radius=4,
                 fg_color="transparent",
                 hover_color=theme.BG_CARD_HOVER,
                 text_color=theme.TEXT_SECONDARY if idx < n - 1 else theme.TEXT_MUTED,
-                font=(theme.FONT_FAMILY, 9),
+                font=(theme.FONT_FAMILY, 8),
                 state="normal" if idx < n - 1 else "disabled",
                 command=lambda i=idx: self.on_move_item(i, i + 1),
-            ).pack(side="right", padx=(0, 2))
+            ).pack(side="right", padx=(0, 1))
 
             ctk.CTkButton(
                 top_row,
                 text="◀",
-                width=20,
-                height=18,
+                width=18,
+                height=16,
                 corner_radius=4,
                 fg_color="transparent",
                 hover_color=theme.BG_CARD_HOVER,
                 text_color=theme.TEXT_SECONDARY if idx > 0 else theme.TEXT_MUTED,
-                font=(theme.FONT_FAMILY, 9),
+                font=(theme.FONT_FAMILY, 8),
                 state="normal" if idx > 0 else "disabled",
                 command=lambda i=idx: self.on_move_item(i, i - 1),
             ).pack(side="right", padx=(0, 1))
 
             if item.thumb_ctk is not None:
-                ctk.CTkLabel(card, image=item.thumb_ctk, text="").pack(pady=(1, 1))
+                ctk.CTkLabel(card, image=item.thumb_ctk, text="").pack(pady=(0, 0))
 
             short_name = item.display_name
-            if len(short_name) > 15:
-                short_name = short_name[:12] + "..."
+            if len(short_name) > 14:
+                short_name = short_name[:11] + "..."
             ctk.CTkLabel(
                 card,
                 text=short_name,
-                font=(theme.FONT_FAMILY, 10),
-                text_color=theme.TEXT_SECONDARY,
+                font=(theme.FONT_FAMILY, 9),
+                text_color=theme.TEXT_MUTED,
             ).pack(pady=(0, 2))

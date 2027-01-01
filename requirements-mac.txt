@@ -1,0 +1,6 @@
+-r requirements.txt
+pyobjc-framework-Vision
+pyobjc-framework-Quartz
+# Catatan: pyobjc-framework-CoreImage tidak tersedia terpisah di PyPI;
+# CoreImage (CIImage, CIContext, kCIFormatRGBA8) sudah termasuk di dalam pyobjc-framework-Quartz.
+pyobjc-framework-Cocoa
